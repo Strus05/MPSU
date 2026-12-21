@@ -1,0 +1,165 @@
+\documentclass[11pt,a4paper]{article}
+% Compile with XeLaTeX.
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setdefaultlanguage{russian}
+\setotherlanguage{english}
+\setmainfont{Times New Roman}
+\setmonofont{Consolas}
+\usepackage[margin=25mm]{geometry}
+\usepackage{url}
+\newcommand{\sourceurl}[2]{#1\footnote{\url{#2}}}
+\setlength{\emergencystretch}{3em}
+\setcounter{secnumdepth}{0}
+\title{Перенос ШИМ из Simulink на STM32G474}
+\author{}
+\date{}
+\begin{document}
+\maketitle
+
+Практический конспект для MATLAB/Simulink R2025b и NUCLEO-G474RE. Начинаем с трёхфазной синусоидальной ШИМ (SPWM), генерируем C, проверяем его на ПК в режиме SIL и готовим первый запуск на плате. Упражнения на ПК выполняются без двигателя и силового моста.
+
+\section{1. Подготовка}
+
+\begin{itemize}
+\item Для первых упражнений нужны MATLAB, Simulink, Simulink Coder и Embedded Coder. В проверенной установке R2025b оба Coder доступны.
+\item Для SIL на Windows нужен компилятор. На этом компьютере проверен MinGW-w64 8.1 из папки \texttt{C:\textbackslash{}mingw81}.
+\item Для STM32 в R2025b используется \textbf{Embedded Coder Support Package for STMicroelectronics STM32 Processors}. В документации начиная с R2026a пакет называется \textbf{STM32 Microcontroller Blockset}.
+\item В проекте уже есть \texttt{MATLAB/ain\_pwm\_demo.slx}. Чтобы повторить упражнение с нуля, создайте \textbf{Blank Model} и сохраните его как \texttt{ain\_pwm\_demo.slx} в отдельной рабочей папке.
+\end{itemize}
+
+\sourceurl{Пакет STM32 для R2025b}{https://www.mathworks.com/matlabcentral/fileexchange/43093-embedded-coder-support-package-for-stmicroelectronics-stm32-processors} · \sourceurl{Совместимые компиляторы R2025b}{https://www.mathworks.com/content/dam/mathworks/mathworks-dot-com/support/sysreq/files/system-requirements-release-2025b-supported-compilers.pdf}
+
+\section{2. Учебная схема в Simulink}
+
+\begin{enumerate}
+\item Добавьте два блока \textbf{Constant}. Первый назовите \texttt{fHz} со значением \texttt{50}, второй — \texttt{m} со значением \texttt{0.6}. Это частота выходного напряжения в герцах и коэффициент модуляции. Частота несущей ШИМ в примере — 5 кГц.
+\item Добавьте \textbf{MATLAB Function}, откройте его и вставьте код.
+\end{enumerate}
+
+\begin{verbatim}
+function [dA, dB, dC] = pwm_duty(fHz, m)
+%#codegen
+persistent theta
+if isempty(theta)
+    theta = 0;
+end
+
+Ts = 0.0002;
+
+dA = 0.5 + 0.5 * m * sin(theta);
+dB = 0.5 + 0.5 * m * sin(theta - 2*pi/3);
+dC = 0.5 + 0.5 * m * sin(theta + 2*pi/3);
+
+theta = mod(theta + 2*pi*fHz*Ts, 2*pi);
+end
+\end{verbatim}
+
+\begin{enumerate}
+\setcounter{enumi}{2}
+\item Соедините константы с соответствующими входами функции. Подайте \texttt{dA}, \texttt{dB} и \texttt{dC} на \textbf{Scope} с тремя входами. Если вход один, поставьте \textbf{Mux} с тремя входами.
+\item Добавьте три блока \textbf{Out1} из \textbf{Simulink \textrightarrow{} Sinks}. Именно \texttt{Out1} стоит искать в интерфейсе. Тип блока в документации называется \textbf{Outport}. Переименуйте блоки в \texttt{dA}, \texttt{dB}, \texttt{dC} и подключите их ответвлениями от линий, идущих к Scope. Scope показывает внутренние сигналы. Out1 задаёт внешний выход модели, видимый в интерфейсе C-кода.
+\end{enumerate}
+
+\sourceurl{Блок MATLAB Function}{https://www.mathworks.com/help/simulink/slref/matlabfunction.html} · \sourceurl{Блок выходного порта}{https://www.mathworks.com/help/simulink/slref/outport.html}
+
+\section{3. Шаг контроллера и шаг решателя}
+
+\begin{enumerate}
+\item Выберите \textbf{MATLAB Function \textrightarrow{} Simulation \textrightarrow{} Property Inspector}. Задайте \textbf{Update method = Discrete} и \textbf{Sample time = 0.0002}. Это период вызова функции, 200 мкс.
+\item Откройте \textbf{Ctrl+E \textrightarrow{} Solver}. Задайте \textbf{Type = Fixed-step}, \textbf{Solver = discrete (no continuous states)} и \textbf{Fixed-step size = 0.0002}. В поле \textbf{Stop Time} модели поставьте \texttt{0.06}.
+\item Нажмите \textbf{Run}. В Scope ожидаются три кривые со сдвигом 120 градусов и уровнями около 0,2–0,8. При 50 Гц за 60 мс видны три периода. При \texttt{Stop Time = 0.04} их будет два той же ширины. При \texttt{m = 0} все три сигнала равны \texttt{0.5}. После проверки верните \texttt{m = 0.6}.
+\end{enumerate}
+
+\textbf{Почему при изменении Stop Time график растягивался.} Внутри функции \texttt{Ts} задаёт приращение фазы за один вызов. Период вызова задаётся в Simulink. При автоматическом шаге и отсутствии явного дискретного периода Simulink может разбить весь прогон примерно на 50 шагов. Поэтому при смене Stop Time с 1 с на 5 с рисунок растягивается по времени. В нашей схеме \texttt{Ts} и \texttt{Sample time} должны совпадать.
+
+\textbf{Где применять Variable-step.} В полной модели с двигателем и мостом можно использовать Variable-step, оставляя регулятор дискретным. Решатель рассчитывает непрерывную часть между тактами регулятора. Для отдельной модели под генерацию C через \texttt{ert.tlc} используется Fixed-step.
+
+\sourceurl{Правила выбора шага Simulink}{https://www.mathworks.com/help/simulink/ug/fixed-step-solvers-in-simulink.html}
+
+\section{4. Генерация и чтение C-кода}
+
+\begin{enumerate}
+\item Откройте \textbf{Ctrl+E \textrightarrow{} Code Generation \textrightarrow{} System target file}. Выберите первую строку \textbf{ert.tlc — Embedded Coder}. Вторая строка с таким же именем предназначена для проекта Visual C/C++. Поле \textbf{Shared coder dictionary} оставьте пустым.
+\item Включите \textbf{Generate code only} и сохраните модель. В MATLAB откройте её папку как \textbf{Current Folder} и выполните:
+\end{enumerate}
+
+\begin{verbatim}
+slbuild('ain_pwm_demo')
+\end{verbatim}
+
+\begin{enumerate}
+\setcounter{enumi}{2}
+\item Откройте \texttt{ain\_pwm\_demo\_ert\_rtw/ain\_pwm\_demo.c} и \texttt{ain\_pwm\_demo\_ert\_rtw/ain\_pwm\_demo.h}. \texttt{ain\_pwm\_demo\_step()} выполняет один такт. \texttt{ain\_pwm\_demo\_initialize()} вызывается один раз при запуске. Глобальная структура \texttt{ain\_pwm\_demo\_Y} содержит \texttt{dA}, \texttt{dB}, \texttt{dC}.
+\item В проверенном C множитель \texttt{0.3} равен половине \texttt{m}, а угол увеличивается на \texttt{0.06283185} рад за такт. Первая тройка при нулевом угле — примерно \texttt{0.5000}, \texttt{0.2402}, \texttt{0.7598}. Сто вызовов образуют период 20 мс. В заголовке стоит \texttt{Intel-\textgreater{}x86-64 (Windows64)}. Для STM32 код будет собран заново из копии модели с другой аппаратной целью.
+\end{enumerate}
+
+\textbf{Ошибка «cannot be used with a variable-step solver».} Верните Fixed-step и дискретный решатель. Сообщение о пропавшем \texttt{.slxc} при первой сборке само по себе штатное. Настройки можно восстановить командой:
+
+\begin{verbatim}
+mdl = 'ain_pwm_demo';
+load_system(mdl);
+set_param(mdl, 'SolverType', 'Fixed-step');
+set_param(mdl, 'Solver', 'FixedStepDiscrete');
+set_param(mdl, 'FixedStep', '0.0002');
+set_param(mdl, 'GenCodeOnly', 'on');
+save_system(mdl);
+slbuild(mdl);
+\end{verbatim}
+
+\sourceurl{Подготовка модели к генерации C}{https://www.mathworks.com/help/ecoder/ug/standard-methods-to-prepare-a-model-for-code-generation.html} · \sourceurl{Команда slbuild}{https://www.mathworks.com/help/simulink/slref/slbuild.html}
+
+\section{5. SIL на ПК и ошибка обнаружения MinGW}
+
+SIL (Software-in-the-Loop) запускает скомпилированный C на ПК. По трём выходам его можно сравнить с обычной симуляцией. Таймер STM32 в SIL не моделируется. Proteus VSM и Wokwi поддерживают некоторые другие STM32, а поддержка STM32G474 в их опубликованных списках не подтверждена. Выводы и защиты G474 проверяем на реальной Nucleo.
+
+Если MinGW ещё не установлен, установите пакет поддержки MinGW через \textbf{Add-Ons}. При существующей установке сохраните работу, закройте MATLAB и выполните в \textbf{PowerShell}:
+
+\begin{verbatim}
+$env:MW_MINGW64_LOC = 'C:\mingw81'
+& 'C:\Program Files\MATLAB\R2025b\bin\matlab.exe'
+\end{verbatim}
+
+На этом компьютере после \texttt{setenv} внутри открытого MATLAB команда \texttt{mex -setup} видела компилятор, а SIL всё равно выдавал \textbf{No supported compiler detected}. Проверенный способ — передать переменную окружения до запуска нового процесса MATLAB. На временной копии модели после этого прошли проверка MEX и весь SIL. Simulink выбрал \textbf{MinGW64 | gmake (64-bit Windows)}.
+
+\begin{enumerate}
+\item Для проверки настройки компилятора выполните \texttt{mex -setup C} и \texttt{mex -setup C++}. Ожидается сообщение о выборе \textbf{MinGW64 Compiler}.
+\item Откройте модель. Оставьте Fixed-step \texttt{0.0002} и Stop Time \texttt{0.06}. Снимите \textbf{Generate code only} для компиляции.
+\item В \textbf{Apps \textrightarrow{} SIL/PIL Manager} выберите \textbf{System Under Test = Top model}, \textbf{Software-in-the-Loop (SIL)} и \textbf{Automated Verification}.
+\item Выделите линии \texttt{dA}, \texttt{dB}, \texttt{dC}. В \textbf{Monitor Signals} включите \textbf{Log Selected Signals} и \textbf{Make Selected Signals Testpoints}.
+\item Нажмите \textbf{Run Verification \textrightarrow{} Compare Runs}. Сравните три выхода обычной симуляции и SIL на одинаковых входах. Ожидаются одинаковые начальные значения, диапазоны и периоды.
+\end{enumerate}
+
+\textbf{Результат сравнения.} При нулевых допусках Simulation Data Inspector показал шесть Mismatch. В журнал попали три внешних выхода и те же три сигнала внутри модели. У всех строк максимальная разница составила \texttt{1.11e-16} при типе \texttt{double} и одинаковом периоде \texttt{0.0002}. Такой порядок разницы соответствует округлению чисел с плавающей точкой. В \textbf{Compare \textrightarrow{} Options} задайте общий \textbf{Absolute Tolerance = 1e-12}, оставьте \textbf{Relative Tolerance = 0} и \textbf{Time Tolerance = 0}, затем повторите \textbf{Compare}. При таком допуске все шесть строк должны дать Match. Критерий относится к данной учебной модели с безразмерными выходами от 0 до 1. \sourceurl{Допуски Simulation Data Inspector}{https://www.mathworks.com/help/simulink/ug/how-the-simulation-data-inspector-tool-compares-time-series-data.html}
+
+Для запуска только SIL из командного окна MATLAB:
+
+\begin{verbatim}
+out = sim('ain_pwm_demo', ...
+    'SimulationMode', 'software-in-the-loop (sil)', ...
+    'StopTime', '0.06');
+\end{verbatim}
+
+\sourceurl{Установка MinGW}{https://www.mathworks.com/help/matlab/matlab_external/install-mingw-support-package.html} · \sourceurl{SIL/PIL Manager}{https://www.mathworks.com/help/ecoder/ug/verification-workflow-with-silpil-manager.html} · \sourceurl{Устройства Proteus Cortex-M4}{https://www.labcenter.com/documents/?327=} · \sourceurl{Устройства Wokwi}{https://docs.wokwi.com/getting-started/supported-hardware}
+
+\section{6. Подготовить прошивку для NUCLEO-G474RE}
+
+Сборка прошивки и измерения на Nucleo пока не подтверждены. Ниже порядок первого запуска.
+
+\begin{enumerate}
+\item Сохраните копию модели как \texttt{ain\_pwm\_stm32.slx}. Установите пакет поддержки STM32 из раздела 1. Для R2025b MathWorks указывает STM32CubeMX 6.12.0, STM32CubeProgrammer 2.17.0 и проверенный GNU Arm 13.2.1.
+\item В \textbf{Ctrl+E \textrightarrow{} Hardware Implementation} выберите \textbf{STM32G4xx Based}. В CubeMX создайте проект для \textbf{NUCLEO-G474RE} и настройте \textbf{TIM1 Channel 1} на ШИМ 5 кГц. Сохраните \texttt{.ioc} и укажите его в ресурсах оборудования модели.
+\item Добавьте \textbf{PWM Output}, привязанный к TIM1 и каналу 1. Подайте константу \texttt{50}. Блок принимает заполнение в процентах. Снимите \textbf{Generate code only}, подключите Nucleo по USB через ST-LINK и нажмите \textbf{Build, Deploy \& Start}.
+\item Измерьте сигнал на выводе, назначенном в CubeMX. При 5 кГц период составит 200 мкс. При 50\% импульс длится 100 мкс, при 25\% — 50 мкс. Затем подайте вместо константы \texttt{dA} через \textbf{Gain = 100}. Импульс должен меняться примерно от 40 до 160 мкс с периодом 20 мс.
+\item Добавьте \texttt{dB} и \texttt{dC} на каналы 2 и 3. Настройте комплементарные выходы, аппаратное мёртвое время и \textbf{Break}. Проверьте полярность, частоту, мёртвое время и выключение выходов тестовым сигналом Break на Nucleo до подключения моста.
+\item Для следующего опыта используйте мост на 24 В, источник с ограничением тока и резистивную или RL-нагрузку. Эта сборка нужна для проверки ШИМ и измерений. Рабочий режим двигателя 5АИ56А4 в треугольнике требует отдельной силовой части на 220 В между фазами.
+\end{enumerate}
+
+\sourceurl{Таблица инструментов для STM32}{https://www.mathworks.com/help/stm32b/gs/supported-stm32-boards.html} · \sourceurl{Пример PWM Output}{https://www.mathworks.com/help/stm32b/ug/PWM-Example.html}
+
+\section{7. Применить к существующему АИН}
+
+В проверенном примере \texttt{Computer\_simulation/lr3\_AIN.slx} три блока \textbf{Relational Operator} сравнивают задания фаз с треугольной несущей \texttt{treugol} от \textminus{}1 до +1. Частота несущей — 450 Гц. Возьмите три нормированных задания перед компараторами и вычислите \texttt{duty = (1 + s)/2} для каждого. В симуляции остаются мост, компараторы, блоки задержек и измерители. На плате фронты и задержки формирует аппаратный таймер.
+
+Сначала сравните исходную SPWM и дискретную версию при одинаковой частоте 450 Гц. Для одного расчёта за период задайте \texttt{Ts = 1/450} в алгоритме и тот же период блоку. Сопоставляйте заполнение по периодам и порядок фаз с учётом момента выборки. После сверки перейдите на 5 кГц с периодом \texttt{0.0002}. SVPWM добавляется вторым режимом с теми же тремя выходами.
+\end{document}

@@ -1,0 +1,12 @@
+# MATLAB/Simulink build and simulation artifacts
+/MATLAB/slprj/
+/MATLAB/*_ert_rtw/
+/MATLAB/*.slxc
+/MATLAB/*.slx.autosave
+/MATLAB/*.mexw64
+
+# XeLaTeX outputs for the STM32 notes
+/MATLAB/simulink_stm32_pwm_notes.aux
+/MATLAB/simulink_stm32_pwm_notes.log
+/MATLAB/simulink_stm32_pwm_notes.synctex.gz
+/MATLAB/simulink_stm32_pwm_notes.pdf
