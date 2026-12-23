@@ -1,0 +1,90 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>ШИМ · Nano</title>
+<style>
+body{background:#101924;color:#edf5ff;font:16px system-ui;margin:5% auto;width:92%;max-width:1100px}
+button,select{font:inherit;border:0;border-radius:6px;background:#c4eaff;color:#123;padding:8px 14px;margin:4px}
+canvas{width:100%;background:#152434;border-radius:10px} input{width:65%}
+#A{color:#60e1cc}#B{color:#ffbf70}small,#status{color:#b2c8df}p{line-height:1.5}
+</style>
+<h2>ШИМ · Два цифровых входа Nano</h2>
+<button id="connect">Подключить Nano</button><button id="hold">Пауза</button>
+<select id="span"><option value="25000">25 мс</option><option value="5000">5 мс</option><option value="1000">1 мс</option><option value="500">500 мкс</option></select>
+<p id="status">Выберите порт Nano. Порт ESP32 оставьте Simulink.</p>
+<p id="A">GPIO25 → D2</p><p id="B">GPIO26 → D3</p>
+<canvas width="1200" height="370" id="plot"></canvas>
+<p>Сдвиг окна <input id="offset" type="range" min="0" max="0" value="0"></p>
+<small>Время в мкс от начала снимка. Статистика за весь снимок по полным периодам. Между снимками есть пропуски. Высота линии показывает логическое состояние.</small>
+<script>
+function decode(line){
+ const [tag,count,...v]=line.trim().split(',');
+ if(tag!=='NP1'||+count!==v.length||!v.length||v.length>600)return;
+ let t=0,arr=[];
+ for(const token of v){
+  const w=Number(token);
+  if(!token||!Number.isInteger(w)||w<0||w>65535)return;
+  t+=(w>>2)/2;arr.push([t,w&3]);
+ }
+ return arr;
+}
+function stats(a,bit){
+ let rise,fall,period=0,n=0,min=Infinity,max=0;
+ for(let i=1;i<a.length;i++){
+  const [t,s]=a[i];
+  if(!((a[i-1][1]^s)&bit))continue;
+  if(s&bit){
+   if(rise!==undefined&&fall>rise&&t>rise){
+    period+=t-rise;n++;min=Math.min(min,fall-rise);max=Math.max(max,fall-rise);
+   }
+   rise=t;
+  }else fall=t;
+ }
+ return n ? (1e6*n/period).toFixed(1)+' Гц · период '+(period/n).toFixed(1)+' мкс · высокий уровень '+min+'–'+max+' мкс' : 'нет полного периода';
+}
+const el=id=>document.getElementById(id),g=el('plot').getContext('2d');
+let frame,paused=false,num=0;
+function draw(){
+ if(!frame)return;
+ const end=frame.at(-1)[0],len=Math.min(+el('span').value,end);
+ if(!len)return;
+ el('offset').max=Math.floor(end-len);
+ const start=+el('offset').value,x=t=>80+(t-start)*1060/len;
+ g.clearRect(0,0,1200,370);g.font='18px monospace';g.lineWidth=1;
+ for(let i=0;i<=10;i++){
+  const t=start+i*len/10;
+  g.fillStyle='#aac4dd';g.fillText(t.toFixed(0),x(t)-18,350);
+  g.strokeStyle='#314459';g.beginPath();g.moveTo(x(t),10);g.lineTo(x(t),320);g.stroke();
+ }
+ for(let j=0;j<2;j++){
+  const b=1<<j,id=j?'B':'A',y=s=>140+j*155-(s&b?100:0);
+  el(id).textContent='GPIO'+(25+j)+' → D'+(2+j)+' · '+stats(frame,b);
+  g.strokeStyle=g.fillStyle=j?'#ffbf70':'#60e1cc';
+  g.fillText('D'+(2+j),10,y(0)-50);g.fillText('1',50,y(b));g.fillText('0',50,y(0));
+  g.save();g.beginPath();g.rect(80,0,1060,320);g.clip();g.beginPath();g.lineWidth=2;
+  let prev=frame[0][1];g.moveTo(x(0),y(prev));
+  for(const [t,s] of frame){g.lineTo(x(t),y(prev));g.lineTo(x(t),y(s));prev=s}
+  g.stroke();g.restore();
+ }
+}
+el('offset').oninput=el('span').onchange=draw;
+el('hold').onclick=()=>{paused=!paused;el('hold').textContent=paused?'Продолжить':'Пауза'};
+el('connect').onclick=async()=>{
+ const msg=el('status');let port,reader;
+ if(!navigator.serial){msg.textContent='Откройте файл в настольном Chrome или Edge с поддержкой Web Serial.';return}
+ el('connect').disabled=true;
+ try{
+  port=await navigator.serial.requestPort();await port.open({baudRate:115200});
+  reader=port.readable.getReader();let buf='',dec=new TextDecoder();
+  msg.textContent='Ожидаю пакеты NanoProbe…';
+  while(true){
+   const {value,done}=await reader.read();if(done)break;
+   buf+=dec.decode(value,{stream:true});const lines=buf.split('\n');buf=lines.pop().slice(-4096);
+   for(const line of lines){
+    const f=decode(line);if(!f||paused)continue;
+    frame=f;msg.textContent='Снимок '+(++num)+' · '+(f.at(-1)[0]/1000).toFixed(2)+' мс'+(f.length===600?' · буфер заполнен':'');draw();
+   }
+  }
+  msg.textContent='Порт закрыт';
+ }catch(e){msg.textContent=e.message}
+ finally{reader?.releaseLock();if(port?.readable)await port.close().catch(()=>{});el('connect').disabled=false}
+};
+</script></html>

@@ -4,6 +4,11 @@
 /MATLAB/*.slxc
 /MATLAB/*.slx.autosave
 /MATLAB/*.mexw64
+/MATLAB/*.elf
+/MATLAB/*.map
+/MATLAB/*.bin
+# Both flash scripts compare the board layout against this reference.
+!/MATLAB/ain_xcp_2ms.partitions.bin
 
 # XeLaTeX outputs for the STM32 notes
 /MATLAB/simulink_stm32_pwm_notes.aux
